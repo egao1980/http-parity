@@ -3,7 +3,7 @@
 (deftest parity-multipart-files
   "httpx files= — in-memory httpx tuple (no FS)."
   (with-live
-    (let* ((octets (babel:string-to-octets "parity-upload" :encoding :utf-8))
+    (let* ((octets (encoding-protocol:encode "parity-upload"))
            (res (http:post (live-url "/post")
                            :files `(("file" ("note.txt" ,octets "text/plain")))
                            :timeout 25.0 :trust-env nil))

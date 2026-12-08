@@ -21,8 +21,7 @@
   (setf *demo-items* nil
         *demo-next-id* 1)
   ;; seed catalog
-  (demo-api-put-item "readme" (babel:string-to-octets
-                               "http-parity demo catalog v1" :encoding :utf-8))
+  (demo-api-put-item "readme" (encoding-protocol:encode "http-parity demo catalog v1"))
   (demo-api-put-item "sample.bin" (make-array 64 :element-type '(unsigned-byte 8)
                                               :initial-contents
                                               (loop for i below 64 collect (mod (* i 3) 256))))
@@ -38,22 +37,31 @@
 (defun demo-api-find (id)
   (cdr (assoc id *demo-items* :test #'eql)))
 
-(defun %json-get (text key)
-  "Naive extract of \"key\":\"value\" or \"key\":number from JSON text."
-  (let* ((pat (format nil "\"~A\"" key))
-         (pos (search pat text :test #'char-equal)))
-    (when pos
-      (let* ((colon (position #\: text :start (+ pos (length pat))))
-             (rest (and colon (string-trim '(#\Space #\Tab #\Newline) (subseq text (1+ colon))))))
-        (when rest
-          (cond
-            ((and (plusp (length rest)) (char= (char rest 0) #\"))
-             (let ((end (position #\" rest :start 1)))
-               (when end (subseq rest 1 end))))
-            (t
-             (let ((end (or (position-if (lambda (c) (member c '(#\, #\} #\Space))) rest)
-                            (length rest))))
-               (subseq rest 0 end)))))))))
+;;; JSON in and out through json-protocol. Objects with a fixed member order
+;;; are alists; an empty object is an empty hash-table.
+
+(defun %json-octets (value)
+  (json-protocol:encode-to-octets value))
+
+(defun %json-response (status value)
+  (values status '(("content-type" . "application/json")) (%json-octets value)))
+
+(defun %json-body (octets)
+  "Request body OCTETS as a JSON object (hash-table), or NIL."
+  (let ((v (and octets (plusp (length octets))
+                (handler-case (json-protocol:decode-octets octets)
+                  ((or json-protocol:json-error encoding-protocol:encoding-error) () nil)))))
+    (and (hash-table-p v) v)))
+
+(defun %json-get (object key)
+  "String member KEY of OBJECT (from %JSON-BODY), or NIL."
+  (let ((v (and object (gethash key object))))
+    (and (stringp v) v)))
+
+(defun %item-json (entry)
+  (list (cons "id" (getf entry :id))
+        (cons "title" (getf entry :title))
+        (cons "size" (length (getf entry :bytes)))))
 
 (defun %bearer-user (headers)
   (let ((auth (%header headers "authorization")))
@@ -67,7 +75,7 @@
         (values 401
                 '(("content-type" . "application/json")
                   ("www-authenticate" . "Bearer"))
-                (%octets "{\"error\":\"unauthorized\"}")))))
+                (%json-octets (list (cons "error" "unauthorized")))))))
 
 (defun %demo-api-handler (method path headers body)
   "Handle /api/* — returns NIL if not an API path."
@@ -79,21 +87,15 @@
     (cond
       ;; POST /api/login  {"username","password"} → {"token","user"}
       ((and (eq method :post) (string= path* "/api/login"))
-       (let* ((text (if body
-                        (babel:octets-to-string body :encoding :utf-8 :errorp nil)
-                        ""))
-              (user (%json-get text "username"))
-              (pass (%json-get text "password"))
+       (let* ((json (%json-body body))
+              (user (%json-get json "username"))
+              (pass (%json-get json "password"))
               (ok (and user pass (equal pass (cdr (assoc user *demo-users* :test #'string=))))))
          (if ok
-             (let ((token (format nil "tok-~A-~X" user (random (expt 2 32)))))
+             (let ((token (format nil "tok-~A-~A" user (secrets-protocol:token-hex 16))))
                (setf (gethash token *demo-tokens*) user)
-               (values 200 '(("content-type" . "application/json"))
-                       (%octets (format nil "{\"token\":~A,\"user\":~A}"
-                                        (%json-escape token)
-                                        (%json-escape user)))))
-             (values 401 '(("content-type" . "application/json"))
-                     (%octets "{\"error\":\"invalid credentials\"}")))))
+               (%json-response 200 (list (cons "token" token) (cons "user" user))))
+             (%json-response 401 (list (cons "error" "invalid credentials"))))))
 
       ;; GET /api/catalog
       ((and (eq method :get) (string= path* "/api/catalog"))
@@ -103,36 +105,25 @@
                  (values u nil nil nil)
                  (values nil 401
                          '(("content-type" . "application/json"))
-                         (%octets "{\"error\":\"unauthorized\"}"))))
+                         (%json-octets (list (cons "error" "unauthorized"))))))
          (declare (ignore user))
          (when status (return-from %demo-api-handler (values status hdrs body*)))
-         (let ((items (mapcar (lambda (pair)
-                                (let ((e (cdr pair)))
-                                  (format nil "{\"id\":~A,\"title\":~A,\"size\":~A}"
-                                          (getf e :id)
-                                          (%json-escape (getf e :title))
-                                          (length (getf e :bytes)))))
-                              (reverse *demo-items*))))
-           (values 200 '(("content-type" . "application/json"))
-                   (%octets (format nil "{\"items\":[~{~A~^,~}]}" items))))))
+         (%json-response 200
+                         (list (cons "items"
+                                     (map 'vector (lambda (pair) (%item-json (cdr pair)))
+                                          (reverse *demo-items*)))))))
 
       ;; POST /api/catalog  {"title":"...","data":"..."}  data = utf8 text for demo
       ((and (eq method :post) (string= path* "/api/catalog"))
        (unless (%bearer-user headers)
          (return-from %demo-api-handler
            (values 401 '(("content-type" . "application/json"))
-                   (%octets "{\"error\":\"unauthorized\"}"))))
-       (let* ((text (if body
-                        (babel:octets-to-string body :encoding :utf-8 :errorp nil)
-                        ""))
-              (title (or (%json-get text "title") "untitled"))
-              (data (or (%json-get text "data") ""))
-              (entry (demo-api-put-item title (%octets data))))
-         (values 201 '(("content-type" . "application/json"))
-                 (%octets (format nil "{\"id\":~A,\"title\":~A,\"size\":~A}"
-                                  (getf entry :id)
-                                  (%json-escape (getf entry :title))
-                                  (length (getf entry :bytes)))))))
+                   (%json-octets (list (cons "error" "unauthorized"))))))
+       (let* ((json (%json-body body))
+              (title (or (%json-get json "title") "untitled"))
+              (data (or (%json-get json "data") ""))
+              (entry (demo-api-put-item title (encoding-protocol:encode data))))
+         (%json-response 201 (%item-json entry))))
 
       ;; GET /api/catalog/:id
       ((and (eq method :get)
@@ -142,17 +133,12 @@
        (unless (%bearer-user headers)
          (return-from %demo-api-handler
            (values 401 '(("content-type" . "application/json"))
-                   (%octets "{\"error\":\"unauthorized\"}"))))
+                   (%json-octets (list (cons "error" "unauthorized"))))))
        (let* ((id (parse-integer (subseq path* 13) :junk-allowed t))
               (entry (and id (demo-api-find id))))
          (if entry
-             (values 200 '(("content-type" . "application/json"))
-                     (%octets (format nil "{\"id\":~A,\"title\":~A,\"size\":~A}"
-                                      (getf entry :id)
-                                      (%json-escape (getf entry :title))
-                                      (length (getf entry :bytes)))))
-             (values 404 '(("content-type" . "application/json"))
-                     (%octets "{\"error\":\"not found\"}")))))
+             (%json-response 200 (%item-json entry))
+             (%json-response 404 (list (cons "error" "not found"))))))
 
       ;; GET /api/catalog/:id/blob
       ((and (eq method :get)
@@ -163,7 +149,7 @@
        (unless (%bearer-user headers)
          (return-from %demo-api-handler
            (values 401 '(("content-type" . "application/json"))
-                   (%octets "{\"error\":\"unauthorized\"}"))))
+                   (%json-octets (list (cons "error" "unauthorized"))))))
        (let* ((slash (position #\/ path* :start 13))
               (id (parse-integer (subseq path* 13 slash) :junk-allowed t))
               (entry (and id (demo-api-find id))))
@@ -174,9 +160,7 @@
                                  (format nil "attachment; filename=\"~A\""
                                          (getf entry :title))))
                      (getf entry :bytes))
-             (values 404 '(("content-type" . "application/json"))
-                     (%octets "{\"error\":\"not found\"}")))))
+             (%json-response 404 (list (cons "error" "not found"))))))
 
       (t
-       (values 404 '(("content-type" . "application/json"))
-               (%octets "{\"error\":\"unknown api route\"}"))))))
+       (%json-response 404 (list (cons "error" "unknown api route")))))))

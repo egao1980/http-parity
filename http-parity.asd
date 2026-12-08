@@ -1,5 +1,5 @@
 (defsystem "http-parity"
-  :version "0.1.1"
+  :version "0.1.2"
   :description "Demo/test: cl-stack-http feature parity vs requests/httpx (async preferred)"
   :author "egao1980"
   :license "MIT"
@@ -7,9 +7,13 @@
                "http-backend-async"
                "event-protocol"
                "http-protocol"
-               "encoding-protocol"
+               (:version "encoding-protocol" "0.7.0")
+               (:version "json-protocol" "0.3.0")
+               "json-backend-jzon"
+               (:version "crypto-protocol" "0.5.1")
+               (:version "crypto-backend-ironclad" "0.4.0")
+               (:version "secrets-protocol" "0.1.3")
                "alexandria"
-               "babel"
                "blackbird"
                "bordeaux-threads"
                "usocket"

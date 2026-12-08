@@ -26,7 +26,7 @@
                         (= (aref out (- (length out) 1)) 10))
                (return)))
     (when (plusp (length out))
-      (babel:octets-to-string out :encoding :utf-8 :errorp nil))))
+      (%text out))))
 
 (defun %split-space (string)
   (loop for start = 0 then (1+ pos)
@@ -52,37 +52,24 @@
             do (when (string-equal key (subseq part 0 eq))
                  (return (quri:url-decode (subseq part (1+ eq))))))))
 
-(defun %json-escape (s)
-  (with-output-to-string (out)
-    (write-char #\" out)
-    (loop for c across (string s)
-          do (case c
-               (#\" (write-string "\\\"" out))
-               (#\\ (write-string "\\\\" out))
-               (#\Newline (write-string "\\n" out))
-               (t (write-char c out))))
-    (write-char #\" out)))
-
 (defun %octets (string)
-  (babel:string-to-octets string :encoding :utf-8))
+  (encoding-protocol:encode string))
+
+(defun %text (octets)
+  "UTF-8 OCTETS as a string (lenient: STRICT NIL)."
+  (encoding-protocol:decode octets :encoding :utf-8))
 
 (defun %ensure-chipz ()
   (ignore-errors (asdf:load-system "http-encoding-chipz") t))
 
 (defun %md5-hex (string)
-  (unless (find-package :ironclad)
-    (asdf:load-system "ironclad"))
-  (let* ((digest-sequence (find-symbol "DIGEST-SEQUENCE" :ironclad))
-         (bytes->hex (find-symbol "BYTE-ARRAY-TO-HEX-STRING" :ironclad))
-         (octets (babel:string-to-octets string :encoding :utf-8))
-         (digest (funcall digest-sequence :md5 octets)))
-    (funcall bytes->hex digest)))
+  (string-downcase
+   (encoding-protocol:encode (crypto-protocol:digest (%octets string) :algorithm :md5)
+                             :encoding :base16)))
 
 (defun %b64-decode (s)
   "RFC 4648 decode → UTF-8 string."
-  (babel:octets-to-string
-   (encoding-protocol:decode s :encoding :base64)
-   :encoding :utf-8))
+  (%text (encoding-protocol:decode s :encoding :base64)))
 
 (defun %basic-ok-p (headers user pass)
   "Accept Authorization: Basic <b64(user:pass)> (case-insensitive scheme)."
@@ -131,31 +118,26 @@
                                            (v (quri:url-decode (subseq part (1+ eq)))))
                                        (setf (gethash k bag)
                                              (nconc (gethash k bag) (list v)))))
-                          (format nil "{~{~A~^,~}}"
-                                  (loop for k being the hash-keys of bag using (hash-value vs)
-                                        collect (format nil "~A:~A"
-                                                        (%json-escape k)
-                                                        (if (cdr vs)
-                                                            (format nil "[~{~A~^,~}]"
-                                                                    (mapcar #'%json-escape vs))
-                                                            (%json-escape (first vs)))))))
-                        "{}"))
-              (payload (format nil "{\"url\":~A,\"args\":~A,\"headers\":{}}"
-                               (%json-escape
-                                (if query
-                                    (format nil "~A~A?~A" *fixture-base* path* query)
-                                    (format nil "~A~A" *fixture-base* path*)))
-                               args)))
-         (values 200 '(("content-type" . "application/json")) (%octets payload))))
+                          (maphash (lambda (k vs)
+                                     (setf (gethash k bag)
+                                           (if (cdr vs) (coerce vs 'vector) (first vs))))
+                                   bag)
+                          bag)
+                        (make-hash-table :test #'equal))))
+         (%json-response 200
+                         (list (cons "url"
+                                     (if query
+                                         (format nil "~A~A?~A" *fixture-base* path* query)
+                                         (format nil "~A~A" *fixture-base* path*)))
+                               (cons "args" args)
+                               (cons "headers" (make-hash-table :test #'equal))))))
 
       ((member path* '("/post" "/put" "/patch" "/delete") :test #'string=)
-       (let* ((text (if body
-                        (babel:octets-to-string body :encoding :utf-8 :errorp nil)
-                        ""))
-              (payload (format nil "{\"url\":~A,\"data\":~A,\"files\":{},\"form\":{}}"
-                               (%json-escape (format nil "~A~A" *fixture-base* path*))
-                               (%json-escape text))))
-         (values 200 '(("content-type" . "application/json")) (%octets payload))))
+       (%json-response 200
+                       (list (cons "url" (format nil "~A~A" *fixture-base* path*))
+                             (cons "data" (if body (%text body) ""))
+                             (cons "files" (make-hash-table :test #'equal))
+                             (cons "form" (make-hash-table :test #'equal)))))
 
       ((string= path* "/json")
        (values 200 '(("content-type" . "application/json"))
@@ -201,9 +183,9 @@
                  (%octets "set"))))
 
       ((string= path* "/cookies")
-       (values 200 '(("content-type" . "application/json"))
-               (%octets (format nil "{\"cookies\":{\"raw\":~A}}"
-                                (%json-escape (or (%header headers "cookie") ""))))))
+       (%json-response 200
+                       (list (cons "cookies"
+                                   (list (cons "raw" (or (%header headers "cookie") "")))))))
 
       ((and (>= (length path*) 10) (string= (subseq path* 0 10) "/redirect/"))
        (let* ((n (or (parse-integer (subseq path* 10) :junk-allowed t) 0))
