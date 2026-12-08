@@ -54,7 +54,7 @@
                     (port-octets (%socks-read-n stream 2)))
                (when (and name port-octets)
                  (values atyp
-                         (babel:octets-to-string name :encoding :utf-8)
+                         (encoding-protocol:decode name :encoding :utf-8)
                          (+ (ash (aref port-octets 0) 8)
                             (aref port-octets 1))))))))
         (t nil)))))
