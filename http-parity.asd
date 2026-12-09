@@ -1,7 +1,7 @@
 (defsystem "http-parity"
   :version "0.1.2"
   :description "Demo/test: cl-stack-http feature parity vs requests/httpx (async preferred)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("cl-stack-http"
                "http-backend-async"
