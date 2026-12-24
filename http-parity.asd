@@ -18,7 +18,7 @@
                "bordeaux-threads"
                "usocket"
                "quri"
-               "rove")
+               (:version "rove" "0.15.1"))
   :properties
   (:cl-repo
    (:ci (:with ("cl-stack-ssl" "http-encoding-chipz" "http-encoding-brotli"
@@ -41,7 +41,7 @@
   :in-order-to ((test-op (test-op "http-parity/tests"))))
 
 (defsystem "http-parity/tests"
-  :depends-on ("http-parity" "rove")
+  :depends-on ("http-parity" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
